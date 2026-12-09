@@ -1,14 +1,13 @@
 package com.lifi.project
 
 import android.Manifest
-import android.content.pm.PackageManager
-import android.hardware.camera2.CameraManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.os.Bundle
 import android.widget.Button
 import android.widget.EditText
-import android.widget.ImageView
-import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -25,31 +24,15 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
-    // ============================================================
-    //  ADD / EDIT YOUR KEYWORDS HERE  👇
-    //  Yahi list "Data you can send" ke neeche chips ban ke dikhti hai.
-    //  Naya keyword add karna ho to bas is list mein ek line jod do.
-    // ============================================================
-    private val quickKeywords = listOf(
-        "hi",
-        "hello",
-        "how are you?",
-        "I am fine",
-        "ok",
-        "good morning",
-        "good afternoon",
-        "good evening",
-        "thank you",
-        "sorry"
-        // , "your new keyword here"
+    // Receiver inhi 10 ko decode karta hai. ORDER zaroori hai:
+    // hi=2 samples ON, hello=3, ... sorry=11. Naya add karoge to
+    // Arduino code me bhi usi order me pattern add karna.
+    private val messages = listOf(
+        "hi", "hello", "how are you?", "I am fine", "ok",
+        "good morning", "good afternoon", "good evening", "thank you", "sorry"
     )
-    // ============================================================
 
-    // Transmission timing. Receiver ke saath match karne ke liye tune karo.
-    // BIT_DURATION_MS = har bit (ON/OFF) kitni der roshni karega.
-    private val BIT_DURATION_MS = 150L        // per-bit blink duration
-    private val START_PULSE_MS  = 300L        // sync pulse before data
-    private val BYTE_GAP_MS     = 80L         // gap between characters
+    private val SAMPLE_MS = 200L
 
     private lateinit var cameraManager: CameraManager
     private var cameraId: String? = null
@@ -68,16 +51,14 @@ class MainActivity : AppCompatActivity() {
         cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
         cameraId = findFlashCameraId()
 
-        input        = findViewById(R.id.inputData)
-        status       = findViewById(R.id.statusText)
-        sendButton   = findViewById(R.id.sendButton)
-        intervalInput= findViewById(R.id.intervalInput)
-        intervalInput.setText(BIT_DURATION_MS.toString())
+        input = findViewById(R.id.inputData)
+        status = findViewById(R.id.statusText)
+        sendButton = findViewById(R.id.sendButton)
+        intervalInput = findViewById(R.id.intervalInput)
+        intervalInput.setText(SAMPLE_MS.toString())
 
         buildKeywordChips(findViewById(R.id.keywordChips))
 
-        // CAMERA permission maang lo (torch ke liye zaroori nahi hota API23+ par,
-        // par original app ki tarah safe side ke liye).
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
             != PackageManager.PERMISSION_GRANTED) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 1)
@@ -86,18 +67,16 @@ class MainActivity : AppCompatActivity() {
         sendButton.setOnClickListener { onSendClicked() }
     }
 
-    private fun findFlashCameraId(): String? {
-        return try {
-            cameraManager.cameraIdList.firstOrNull { id ->
-                val c = cameraManager.getCameraCharacteristics(id)
-                c.get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-            }
-        } catch (e: Exception) { null }
-    }
+    private fun findFlashCameraId(): String? = try {
+        cameraManager.cameraIdList.firstOrNull { id ->
+            cameraManager.getCameraCharacteristics(id)
+                .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        }
+    } catch (e: Exception) { null }
 
     private fun buildKeywordChips(group: ChipGroup) {
         group.removeAllViews()
-        quickKeywords.forEach { word ->
+        messages.forEach { word ->
             val chip = Chip(this).apply {
                 text = word
                 isClickable = true
@@ -112,81 +91,53 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onSendClicked() {
-        // Agar already bhej raha hai to stop kar do (toggle).
         if (sendJob?.isActive == true) {
-            sendJob?.cancel()
-            torch(false)
-            status.text = "Stopped"
-            sendButton.text = "Send"
-            return
+            sendJob?.cancel(); torch(false)
+            status.text = "Stopped"; sendButton.text = "Send"; return
         }
 
         val data = input.text.toString().trim()
         if (data.isEmpty()) {
             status.text = "No data to send!"
-            Toast.makeText(this, "No data to send!", Toast.LENGTH_SHORT).show()
-            return
+            Toast.makeText(this, "No data to send!", Toast.LENGTH_SHORT).show(); return
         }
-        if (cameraId == null) {
-            status.text = "No flashlight on this device!"
+        if (cameraId == null) { status.text = "No flashlight on this device!"; return }
+
+        val idx = messages.indexOfFirst { it.equals(data, ignoreCase = true) }
+        if (idx < 0) {
+            status.text = "Ye message receiver support nahi karta.\nNeeche diye 10 me se chuno."
             return
         }
 
-        val bitMs = intervalInput.text.toString().toLongOrNull()?.coerceIn(20, 2000) ?: BIT_DURATION_MS
+        val sampleMs = intervalInput.text.toString().toLongOrNull()?.coerceIn(50, 2000) ?: SAMPLE_MS
 
         status.text = "Sending Data...."
         sendButton.text = "Stop"
         sendJob = scope.launch {
             try {
-                transmit(data, bitMs)
+                transmit(idx, sampleMs)
                 status.text = "Data sent!"
             } catch (e: Exception) {
                 status.text = "Error: ${e.message}"
             } finally {
-                torch(false)
-                sendButton.text = "Send"
+                torch(false); sendButton.text = "Send"
             }
         }
     }
 
-    /**
-     * LiFi transmission (visible light).
-     * Har character ko 8-bit ASCII binary mein convert karte hain, phir
-     * flashlight blink karte hain:  bit 1 = ON, bit 0 = OFF, har bit BIT_DURATION_MS tak.
-     * Shuru mein ek START sync pulse bhejte hain.
-     */
-    private suspend fun transmit(text: String, bitMs: Long) = withContext(Dispatchers.Default) {
-        // Start / sync pulse
-        torch(true);  delay(START_PULSE_MS)
-        torch(false); delay(bitMs)
-
-        for (ch in text) {
-            val bits = Integer.toBinaryString(ch.code and 0xFF).padStart(8, '0')
-            for (b in bits) {
-                torch(b == '1')
-                delay(bitMs)
-            }
-            torch(false)
-            delay(BYTE_GAP_MS)   // byte separator
-        }
+    private suspend fun transmit(index: Int, sampleMs: Long) = withContext(Dispatchers.Default) {
+        val zeros = index + 2
+        val onTime = ((zeros - 0.5) * sampleMs).toLong()
+        torch(true)
+        delay(onTime)
         torch(false)
+        delay(1000)
     }
 
     private fun torch(on: Boolean) {
-        try {
-            cameraId?.let { cameraManager.setTorchMode(it, on) }
-        } catch (e: Exception) { /* ignore transient torch errors */ }
+        try { cameraId?.let { cameraManager.setTorchMode(it, on) } } catch (e: Exception) {}
     }
 
-    override fun onPause() {
-        super.onPause()
-        sendJob?.cancel()
-        torch(false)
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        sendJob?.cancel()
-        torch(false)
-    }
+    override fun onPause() { super.onPause(); sendJob?.cancel(); torch(false) }
+    override fun onDestroy() { super.onDestroy(); sendJob?.cancel(); torch(false) }
 }
