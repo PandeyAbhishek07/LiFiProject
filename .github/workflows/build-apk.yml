@@ -1,7 +1,5 @@
 name: Build APK
 
-# Jab bhi repo me push karoge, GitHub ke server pe debug APK ban jayega.
-# Manually bhi chala sakte ho: Actions tab > "Build APK" > Run workflow.
 on:
   push:
     branches: [ "**" ]
@@ -22,6 +20,11 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
 
       - name: Build debug APK
         run: ./gradlew assembleDebug --stacktrace
