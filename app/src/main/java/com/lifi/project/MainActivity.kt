@@ -24,15 +24,13 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
-    // Receiver inhi 10 ko decode karta hai. ORDER zaroori hai:
-    // hi=2 samples ON, hello=3, ... sorry=11. Naya add karoge to
-    // Arduino code me bhi usi order me pattern add karna.
-    private val messages = listOf(
-        "hi", "hello", "how are you?", "I am fine", "ok",
-        "good morning", "good afternoon", "good evening", "thank you", "sorry"
+    // Quick presets (optional) - tap to fill. Ab koi bhi text bhej sakte ho.
+    private val quickKeywords = listOf(
+        "hi", "hello", "how are you?", "ok", "good morning", "thank you"
     )
 
-    private val SAMPLE_MS = 200L
+    // Har bit ki duration (ms). Arduino ke BIT_MS se BILKUL same hona chahiye.
+    private val BIT_MS = 200L
 
     private lateinit var cameraManager: CameraManager
     private var cameraId: String? = null
@@ -55,7 +53,7 @@ class MainActivity : AppCompatActivity() {
         status = findViewById(R.id.statusText)
         sendButton = findViewById(R.id.sendButton)
         intervalInput = findViewById(R.id.intervalInput)
-        intervalInput.setText(SAMPLE_MS.toString())
+        intervalInput.setText(BIT_MS.toString())
 
         buildKeywordChips(findViewById(R.id.keywordChips))
 
@@ -76,7 +74,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildKeywordChips(group: ChipGroup) {
         group.removeAllViews()
-        messages.forEach { word ->
+        quickKeywords.forEach { word ->
             val chip = Chip(this).apply {
                 text = word
                 isClickable = true
@@ -96,26 +94,20 @@ class MainActivity : AppCompatActivity() {
             status.text = "Stopped"; sendButton.text = "Send"; return
         }
 
-        val data = input.text.toString().trim()
-        if (data.isEmpty()) {
+        val data = input.text.toString()
+        if (data.isBlank()) {
             status.text = "No data to send!"
             Toast.makeText(this, "No data to send!", Toast.LENGTH_SHORT).show(); return
         }
         if (cameraId == null) { status.text = "No flashlight on this device!"; return }
 
-        val idx = messages.indexOfFirst { it.equals(data, ignoreCase = true) }
-        if (idx < 0) {
-            status.text = "Ye message receiver support nahi karta.\nNeeche diye 10 me se chuno."
-            return
-        }
-
-        val sampleMs = intervalInput.text.toString().toLongOrNull()?.coerceIn(50, 2000) ?: SAMPLE_MS
+        val bitMs = intervalInput.text.toString().toLongOrNull()?.coerceIn(60, 1000) ?: BIT_MS
 
         status.text = "Sending Data...."
         sendButton.text = "Stop"
         sendJob = scope.launch {
             try {
-                transmit(idx, sampleMs)
+                transmit(data, bitMs)
                 status.text = "Data sent!"
             } catch (e: Exception) {
                 status.text = "Error: ${e.message}"
@@ -125,13 +117,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private suspend fun transmit(index: Int, sampleMs: Long) = withContext(Dispatchers.Default) {
-        val zeros = index + 2
-        val onTime = ((zeros - 0.5) * sampleMs).toLong()
-        torch(true)
-        delay(onTime)
-        torch(false)
-        delay(1000)
+    // Free-text: UART over light (8N1, LSB first, light ON = bit 1).
+    // Har byte = 1 start bit (ON) + 8 data bits + 1 stop bit (OFF).
+    // Message se pehle '\n' -> receiver LCD clear karke fresh likhta hai.
+    private suspend fun transmit(text: String, bitMs: Long) = withContext(Dispatchers.Default) {
+        torch(false); delay(bitMs * 3)
+        for (ch in ("\n" + text)) sendByte(ch.code and 0xFF, bitMs)
+        torch(false); delay(bitMs * 3)
+    }
+
+    private suspend fun sendByte(value: Int, bitMs: Long) {
+        torch(true); delay(bitMs)                       // start bit
+        for (i in 0 until 8) {                          // 8 data bits (LSB first)
+            torch(((value shr i) and 1) == 1); delay(bitMs)
+        }
+        torch(false); delay(bitMs)                      // stop bit
     }
 
     private fun torch(on: Boolean) {
