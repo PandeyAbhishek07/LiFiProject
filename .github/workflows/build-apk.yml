@@ -1,36 +1,158 @@
-name: Build APK
+package com.lifi.project
 
-on:
-  push:
-    branches: [ "**" ]
-  workflow_dispatch:
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.os.Bundle
+import android.widget.Button
+import android.widget.EditText
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipGroup
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+class MainActivity : AppCompatActivity() {
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+    // ============================================================
+    //  MESSAGES  — Arduino receiver inhi 10 ko hi decode karta hai.
+    //  ORDER zaroori hai: message ka "duration code" uski position se
+    //  banta hai -> hi = 2 light-samples ON, hello = 3, ... sorry = 11.
+    //  Naya message add karoge to RECEIVER (Arduino) code me bhi usi
+    //  order/pattern me add karna padega, warna decode nahi hoga.
+    // ============================================================
+    private val messages = listOf(
+        "hi",               // receiver pattern "001"          -> 2 samples ON
+        "hello",            // "0001"         -> 3
+        "how are you?",     // "00001"        -> 4
+        "I am fine",        // "000001"       -> 5
+        "ok",               // "0000001"      -> 6
+        "good morning",     // "00000001"     -> 7
+        "good afternoon",   // "000000001"    -> 8
+        "good evening",     // "0000000001"   -> 9
+        "thank you",        // "00000000001"  -> 10
+        "sorry"             // "000000000001" -> 11
+    )
+    // ============================================================
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          packages: ''
+    // Receiver ke delay(200) se match hona chahiye. Agar Arduino me
+    // delay badlo to yahan bhi wahi number daalna.
+    private val SAMPLE_MS = 200L
 
-      - name: Make gradlew executable
-        run: chmod +x ./gradlew
+    private lateinit var cameraManager: CameraManager
+    private var cameraId: String? = null
+    private var sendJob: Job? = null
+    private val scope = CoroutineScope(Dispatchers.Main)
 
-      - name: Build debug APK
-        run: ./gradlew assembleDebug --stacktrace
+    private lateinit var input: EditText
+    private lateinit var status: TextView
+    private lateinit var sendButton: Button
+    private lateinit var intervalInput: EditText
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: LiFiProject-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+
+        cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        cameraId = findFlashCameraId()
+
+        input = findViewById(R.id.inputData)
+        status = findViewById(R.id.statusText)
+        sendButton = findViewById(R.id.sendButton)
+        intervalInput = findViewById(R.id.intervalInput)
+        intervalInput.setText(SAMPLE_MS.toString())
+
+        buildKeywordChips(findViewById(R.id.keywordChips))
+
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+            != PackageManager.PERMISSION_GRANTED) {
+            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 1)
+        }
+
+        sendButton.setOnClickListener { onSendClicked() }
+    }
+
+    private fun findFlashCameraId(): String? = try {
+        cameraManager.cameraIdList.firstOrNull { id ->
+            cameraManager.getCameraCharacteristics(id)
+                .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        }
+    } catch (e: Exception) { null }
+
+    private fun buildKeywordChips(group: ChipGroup) {
+        group.removeAllViews()
+        messages.forEach { word ->
+            val chip = Chip(this).apply {
+                text = word
+                isClickable = true
+                isCheckable = false
+                setOnClickListener {
+                    input.setText(word)
+                    input.setSelection(word.length)
+                }
+            }
+            group.addView(chip)
+        }
+    }
+
+    private fun onSendClicked() {
+        if (sendJob?.isActive == true) {
+            sendJob?.cancel(); torch(false)
+            status.text = "Stopped"; sendButton.text = "Send"; return
+        }
+
+        val data = input.text.toString().trim()
+        if (data.isEmpty()) {
+            status.text = "No data to send!"
+            Toast.makeText(this, "No data to send!", Toast.LENGTH_SHORT).show(); return
+        }
+        if (cameraId == null) { status.text = "No flashlight on this device!"; return }
+
+        val idx = messages.indexOfFirst { it.equals(data, ignoreCase = true) }
+        if (idx < 0) {
+            status.text = "Ye message receiver support nahi karta.\nNeeche diye 10 me se chuno."
+            return
+        }
+
+        val sampleMs = intervalInput.text.toString().toLongOrNull()?.coerceIn(50, 2000) ?: SAMPLE_MS
+
+        status.text = "Sending Data...."
+        sendButton.text = "Stop"
+        sendJob = scope.launch {
+            try {
+                transmit(idx, sampleMs)
+                status.text = "Data sent!"
+            } catch (e: Exception) {
+                status.text = "Error: ${e.message}"
+            } finally {
+                torch(false); sendButton.text = "Send"
+            }
+        }
+    }
+
+    private suspend fun transmit(index: Int, sampleMs: Long) = withContext(Dispatchers.Default) {
+        val zeros = index + 2
+        val onTime = ((zeros - 0.5) * sampleMs).toLong()
+        torch(true)
+        delay(onTime)
+        torch(false)
+        delay(1000)
+    }
+
+    private fun torch(on: Boolean) {
+        try { cameraId?.let { cameraManager.setTorchMode(it, on) } } catch (e: Exception) {}
+    }
+
+    override fun onPause() { super.onPause(); sendJob?.cancel(); torch(false) }
+    override fun onDestroy() { super.onDestroy(); sendJob?.cancel(); torch(false) }
+}
