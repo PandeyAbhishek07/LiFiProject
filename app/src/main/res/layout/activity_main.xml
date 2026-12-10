@@ -49,7 +49,7 @@
                 android:layout_width="80dp"
                 android:layout_height="wrap_content"
                 android:inputType="number"
-                android:text="150"
+                android:text="200"
                 android:padding="8dp"
                 android:background="#F0F0F0" />
         </LinearLayout>
@@ -86,6 +86,61 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp" />
+
+        <!-- ===== Credit footer ===== -->
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="32dp"
+            android:background="#E0E0E0" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:gravity="center"
+            android:text="Developed by Students of ECE Department"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:textColor="#555555" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:gravity="center"
+            android:text="M.J.P. Rohilkhand University, Bareilly"
+            android:textSize="12sp"
+            android:textColor="#777777" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center"
+            android:text="Under the Guidance of"
+            android:textSize="11sp"
+            android:textColor="#9E9E9E" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:gravity="center"
+            android:text="Dr. Chhavi Sharma"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:textColor="#1565C0" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:layout_marginBottom="12dp"
+            android:gravity="center"
+            android:text="Associate Professor"
+            android:textSize="11sp"
+            android:textColor="#777777" />
 
     </LinearLayout>
 </ScrollView>
